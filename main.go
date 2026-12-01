@@ -174,18 +174,3 @@ func main() {
 		os.Exit(1)
 	}
 }
-
-// makeCompleter returns ShellCompDirectiveError rather than nothing so the
-// shell does not fall back to filenames, which would look like a bug.
-func makeCompleter(list func() ([]string, error)) func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
-	return func(_ *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
-		if len(args) != 0 {
-			return nil, cobra.ShellCompDirectiveNoFileComp
-		}
-		names, err := list()
-		if err != nil {
-			return nil, cobra.ShellCompDirectiveError
-		}
-		return names, cobra.ShellCompDirectiveNoFileComp
-	}
-}
