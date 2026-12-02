@@ -100,8 +100,7 @@ func runRaw(name string, args ...string) (string, error) {
 		if len(args) > 0 {
 			cmd += " " + args[0]
 		}
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
+		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 			if msg := firstLine(string(exitErr.Stderr)); msg != "" {
 				return "", fmt.Errorf("%s: %s", cmd, msg)
 			}
