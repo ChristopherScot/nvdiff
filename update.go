@@ -195,13 +195,9 @@ func installFrom(url string) error {
 		return fmt.Errorf("download returned %s", resp.Status)
 	}
 
-	binPath, err := os.Executable()
+	binPath, err := currentBinaryPath()
 	if err != nil {
-		return fmt.Errorf("locate executable: %w", err)
-	}
-	binPath, err = filepath.EvalSymlinks(binPath)
-	if err != nil {
-		return fmt.Errorf("resolve executable: %w", err)
+		return err
 	}
 
 	gz, err := gzip.NewReader(resp.Body)
@@ -211,48 +207,77 @@ func installFrom(url string) error {
 	defer gz.Close()
 
 	tr := tar.NewReader(gz)
+	h, err := findBinaryEntry(tr)
+	if err != nil {
+		return err
+	}
+	if h.Size > maxBinarySize {
+		return fmt.Errorf("binary is %d bytes, over the %d limit", h.Size, maxBinarySize)
+	}
+
+	tmp := binPath + ".new"
+	if err := writeTempBinary(tmp, tr); err != nil {
+		return err
+	}
+	return swapInBinary(binPath, tmp)
+}
+
+func currentBinaryPath() (string, error) {
+	binPath, err := os.Executable()
+	if err != nil {
+		return "", fmt.Errorf("locate executable: %w", err)
+	}
+	binPath, err = filepath.EvalSymlinks(binPath)
+	if err != nil {
+		return "", fmt.Errorf("resolve executable: %w", err)
+	}
+	return binPath, nil
+}
+
+func findBinaryEntry(tr *tar.Reader) (*tar.Header, error) {
 	for {
 		h, err := tr.Next()
 		if errors.Is(err, io.EOF) {
-			return fmt.Errorf("archive contained no nvdiff binary")
+			return nil, fmt.Errorf("archive contained no nvdiff binary")
 		}
 		if err != nil {
-			return fmt.Errorf("read archive: %w", err)
+			return nil, fmt.Errorf("read archive: %w", err)
 		}
-		if h.Name != "nvdiff" && h.Name != "./nvdiff" {
-			continue
+		if h.Name == "nvdiff" || h.Name == "./nvdiff" {
+			return h, nil
 		}
-		if h.Size > maxBinarySize {
-			return fmt.Errorf("binary is %d bytes, over the %d limit", h.Size, maxBinarySize)
-		}
-
-		tmp := binPath + ".new"
-		f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
-		if err != nil {
-			return fmt.Errorf("create %s: %w", tmp, err)
-		}
-		n, err := io.Copy(f, io.LimitReader(tr, maxBinarySize))
-		f.Close()
-		if err != nil {
-			os.Remove(tmp)
-			return fmt.Errorf("write %s: %w", tmp, err)
-		}
-		if n == maxBinarySize {
-			os.Remove(tmp)
-			return fmt.Errorf("binary exceeded the %d byte limit", maxBinarySize)
-		}
-
-		old := binPath + ".old"
-		if err := os.Rename(binPath, old); err != nil {
-			os.Remove(tmp)
-			return fmt.Errorf("move current binary aside: %w", err)
-		}
-		if err := os.Rename(tmp, binPath); err != nil {
-			os.Rename(old, binPath) // put it back
-			os.Remove(tmp)
-			return fmt.Errorf("install new binary: %w", err)
-		}
-		os.Remove(old)
-		return nil
 	}
+}
+
+func writeTempBinary(tmp string, r io.Reader) error {
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if err != nil {
+		return fmt.Errorf("create %s: %w", tmp, err)
+	}
+	n, err := io.Copy(f, io.LimitReader(r, maxBinarySize))
+	f.Close()
+	if err != nil {
+		os.Remove(tmp)
+		return fmt.Errorf("write %s: %w", tmp, err)
+	}
+	if n == maxBinarySize {
+		os.Remove(tmp)
+		return fmt.Errorf("binary exceeded the %d byte limit", maxBinarySize)
+	}
+	return nil
+}
+
+func swapInBinary(binPath, tmp string) error {
+	old := binPath + ".old"
+	if err := os.Rename(binPath, old); err != nil {
+		os.Remove(tmp)
+		return fmt.Errorf("move current binary aside: %w", err)
+	}
+	if err := os.Rename(tmp, binPath); err != nil {
+		os.Rename(old, binPath) // put it back
+		os.Remove(tmp)
+		return fmt.Errorf("install new binary: %w", err)
+	}
+	os.Remove(old)
+	return nil
 }
